@@ -10,17 +10,13 @@ has the problem, where it is and how to fix it.
 ./gradlew android18Check
 ```
 
-```
-com.example:scanner-sdk:2.1.0
-  FOUND  Camera1: Camera.open()
-         com.example.scanner.CameraSource.start:83
+![Terminal output: an Integer lock found in the app, and two Camera1 calls found in the ZXing library, each with class, line and fix](docs/images/terminal.png)
 
-com.example:anr-sdk:1.4.0
-  FOUND  MessageQueue reflection: reads MessageQueue.mMessages by reflection
-         com.example.anr.MainThreadWatcher.pending:49
-```
+It also writes an HTML report to `build/reports/android18check/`:
 
-*(Example output.)* It also writes an HTML report to `build/reports/android18check/`.
+<p align="center">
+  <img src="docs/images/report.png" alt="HTML report: the five checks with their counts, then each library with its findings and how to fix them" width="640">
+</p>
 
 ## What it checks
 
