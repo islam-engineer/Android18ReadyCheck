@@ -1,0 +1,4 @@
+jdk:
+  - openjdk21
+install:
+  - ./gradlew publishToMavenLocal -PGROUP=com.github.islam-engineer -PVERSION_NAME=$VERSION --no-configuration-cache
