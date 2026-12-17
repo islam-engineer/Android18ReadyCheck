@@ -1,25 +1,26 @@
 package io.github.islamengineer.android18check
 
 import org.objectweb.asm.Opcodes
+import org.objectweb.asm.Type
 import org.objectweb.asm.tree.AbstractInsnNode
 import org.objectweb.asm.tree.FieldInsnNode
 import org.objectweb.asm.tree.InsnNode
 import org.objectweb.asm.tree.IntInsnNode
 import org.objectweb.asm.tree.JumpInsnNode
+import org.objectweb.asm.tree.LabelNode
 import org.objectweb.asm.tree.LdcInsnNode
 import org.objectweb.asm.tree.LookupSwitchInsnNode
+import org.objectweb.asm.tree.MethodInsnNode
 import org.objectweb.asm.tree.MethodNode
 import org.objectweb.asm.tree.TableSwitchInsnNode
-
-private const val ANDROID_18 = 38
 
 /**
  * The instructions of [method] that can run on Android 18.
  *
- * Libraries often keep old calls behind `if (Build.VERSION.SDK_INT < 21)`. Those branches never run on Android 18, so
- * reporting them would be a false alarm. Only checks written directly in the same method are understood.
+ * Libraries often keep old calls behind `if (Build.VERSION.SDK_INT < 21)` or `if (!isModern())`. Those branches never
+ * run on Android 18, so reporting them would be a false alarm.
  */
-internal fun reachableOnAndroid18(method: MethodNode): Set<AbstractInsnNode> {
+internal fun reachableOnAndroid18(method: MethodNode, helpers: SdkHelpers): Set<AbstractInsnNode> {
     val seen = HashSet<AbstractInsnNode>()
     val queue = ArrayDeque<AbstractInsnNode>()
     fun add(insn: AbstractInsnNode?) {
@@ -32,13 +33,14 @@ internal fun reachableOnAndroid18(method: MethodNode): Set<AbstractInsnNode> {
             .forEach { handlersAt.getOrPut(it) { mutableListOf() } += block.handler }
     }
 
+    val conditions = Conditions(method, helpers)
     add(method.instructions.first)
     while (queue.isNotEmpty()) {
         val insn = queue.removeFirst()
         // Labels and line numbers can't throw, so they don't make a handler reachable.
         if (insn.opcode >= 0) handlersAt[insn]?.forEach(::add)
         when {
-            insn is JumpInsnNode -> when (jumpsOnAndroid18(insn)) {
+            insn is JumpInsnNode -> when (conditions.jumps(insn)) {
                 true -> add(insn.label)
                 false -> add(insn.next)
                 null -> {
@@ -55,27 +57,52 @@ internal fun reachableOnAndroid18(method: MethodNode): Set<AbstractInsnNode> {
     return seen
 }
 
-/** The result of an SDK_INT comparison with a constant, or null if the jump is something else. */
-private fun jumpsOnAndroid18(jump: JumpInsnNode): Boolean? {
-    val right = jump.previousReal() ?: return null
-    val left = right.previousReal() ?: return null
-    val (a, b) = when {
-        left.isSdkInt() -> ANDROID_18 to (right.intConstant() ?: return null)
-        right.isSdkInt() -> (left.intConstant() ?: return null) to ANDROID_18
-        else -> return null
+/** Decides the jumps of one method that depend only on SDK_INT, directly or through a helper. */
+private class Conditions(method: MethodNode, private val helpers: SdkHelpers) {
+    /** Where paths can meet. The instruction before one of these didn't necessarily run. */
+    private val joins: Set<LabelNode> = buildSet {
+        for (insn in method.instructions) {
+            when (insn) {
+                is JumpInsnNode -> add(insn.label)
+                is TableSwitchInsnNode -> addAll(insn.labels + insn.dflt)
+                is LookupSwitchInsnNode -> addAll(insn.labels + insn.dflt)
+            }
+        }
+        method.tryCatchBlocks.forEach { add(it.handler) }
     }
-    return when (jump.opcode) {
-        Opcodes.IF_ICMPLT -> a < b
-        Opcodes.IF_ICMPLE -> a <= b
-        Opcodes.IF_ICMPGT -> a > b
-        Opcodes.IF_ICMPGE -> a >= b
-        Opcodes.IF_ICMPEQ -> a == b
-        Opcodes.IF_ICMPNE -> a != b
-        else -> null
+
+    /** True if [jump] is always taken on Android 18, false if never, null if that isn't known. */
+    fun jumps(jump: JumpInsnNode): Boolean? {
+        if (jump.opcode !in Opcodes.IFEQ..Opcodes.IF_ICMPLE) return null
+        val right = before(jump) ?: return null
+        val b = valueOf(right) ?: return null
+        val result = if (jump.opcode >= Opcodes.IF_ICMPEQ) {
+            compare(jump.opcode, before(right)?.let(::valueOf) ?: return null, b)
+        } else {
+            compare(jump.opcode, b, null)
+        }
+        return result?.takeIf { it.fromSdk }?.let { it.number != 0 }
+    }
+
+    /** The instruction that always runs right before [insn], or null if another path can lead here. */
+    private fun before(insn: AbstractInsnNode): AbstractInsnNode? =
+        generateSequence(insn.previous) { it.previous }.firstOrNull { it.opcode >= 0 || it in joins }?.takeIf { it.opcode >= 0 }
+
+    private fun valueOf(insn: AbstractInsnNode): SdkValue? {
+        insn.intConstant()?.let { return SdkValue(it, fromSdk = false) }
+        return when {
+            insn is FieldInsnNode && insn.opcode == Opcodes.GETSTATIC -> helpers.field(insn)
+            insn is MethodInsnNode -> {
+                // Arguments are only read when all of them are plain constants, as in isAtLeast(21).
+                val count = Type.getArgumentTypes(insn.desc).size
+                val args = generateSequence(before(insn), ::before).take(count).map { it.intConstant() }.toList().reversed()
+                val known = args.size == count && args.none { it == null }
+                helpers.call(insn, List(count) { i -> if (known) SdkValue(args[i]!!, fromSdk = false) else null })
+            }
+            else -> null
+        }
     }
 }
-
-private fun AbstractInsnNode.isSdkInt() = this is FieldInsnNode && owner == "android/os/Build\$VERSION" && name == "SDK_INT"
 
 internal fun AbstractInsnNode.nextReal() = generateSequence(next) { it.next }.firstOrNull { it.opcode >= 0 }
 internal fun AbstractInsnNode.previousReal() = generateSequence(previous) { it.previous }.firstOrNull { it.opcode >= 0 }

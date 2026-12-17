@@ -66,4 +66,6 @@ data class ComponentResult(
     val findings: List<Finding>,
     val classes: Int,
     val unreadable: Int,
+    /** Findings in classes the user chose to ignore. The report still lists them. */
+    val ignored: List<Finding> = emptyList(),
 )

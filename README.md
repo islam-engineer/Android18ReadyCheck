@@ -33,7 +33,8 @@ and [MessageQueue](https://developer.android.com/about/versions/17/changes/messa
 beta, so they may change.
 
 Old calls behind a version check, such as `if (Build.VERSION.SDK_INT < 21) Camera.open()`, are not reported, because
-they never run on Android 18.
+they never run on Android 18. This also works when the check is in a helper, such as `isModern()`, `isAtLeast(21)` or
+`static final boolean IS_MODERN`, in Java or Kotlin.
 
 ## Install
 
@@ -55,7 +56,7 @@ pluginManagement {
 
 // build.gradle.kts (project)
 plugins {
-    id("io.github.islam-engineer.android18check") version "0.1.0" apply false
+    id("io.github.islam-engineer.android18check") version "0.2.0" apply false
 }
 
 // app/build.gradle.kts
@@ -72,10 +73,18 @@ It is built against the Android Gradle plugin 8.7 API and tested with 9.4.1. It 
 ```kotlin
 // app/build.gradle.kts
 android18Check {
-    failOnFound = true                     // fail the build, for CI. Default: false
-    ignore.add("com.example:camera-sdk")   // skip a library you have already checked
+    failOnFound = true   // fail the build, for CI. Default: false
+
+    // Skip what you have already checked
+    ignoreClasses.add("com.example.camera.LegacyCamera")   // a class and its nested classes
+    ignoreClasses.add("com.example.camera.*")              // a package
+    ignore.add("com.example:camera-sdk:2.1.0")             // a whole library
 }
 ```
+
+Prefer `ignoreClasses`: ignoring a library also hides new problems elsewhere in it. If you do ignore a library, include
+its version, so that it is checked again after an update. The report always says what was ignored, and the HTML report
+lists it.
 
 `android18Check` checks every release variant. To check one variant, run `android18Check<Variant>`, for example
 `android18CheckDebug`.
@@ -92,7 +101,8 @@ remove it. Ask the SDK's authors, or test on a beta device.
 
 - Native code, and classes an SDK downloads at runtime
 - A lock stored in a field declared as `Object` that holds an `Integer`
-- Version checks made through a helper method, which can cause a false alarm
+- Version checks in a helper that does more than compare `SDK_INT`, or that a subclass can override. These can cause a
+  false alarm
 - Pages you load in a WebView that use `content://` URLs inside their HTML
 - Test libraries, which are not in the release build. Espresso needs 3.7.0+ and Robolectric 4.17+
 

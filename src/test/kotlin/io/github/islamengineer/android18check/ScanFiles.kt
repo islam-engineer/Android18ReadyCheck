@@ -5,8 +5,8 @@ import java.util.zip.ZipFile
 
 /** Scans AAR and JAR files without an Android project: ./gradlew scanFiles --args="a.aar b.jar" */
 fun main(args: Array<String>) {
-    val components = args.map(::File).map { file ->
-        val jars = if (file.extension != "aar") listOf(file) else ZipFile(file).use { zip ->
+    val jars = args.map(::File).associateWith { file ->
+        if (file.extension != "aar") listOf(file) else ZipFile(file).use { zip ->
             zip.entries().asSequence().filter { it.name == "classes.jar" || it.name.matches(Regex("libs/.*\\.jar")) }.map { entry ->
                 File.createTempFile("classes", ".jar").apply {
                     deleteOnExit()
@@ -14,7 +14,8 @@ fun main(args: Array<String>) {
                 }
             }.toList()
         }
-        ClassScanner.scan(file.name, false, jars)
     }
+    val helpers = ClassScanner.findHelpers(jars.values.flatten())
+    val components = jars.map { (file, classes) -> ClassScanner.scan(file.name, false, classes, helpers) }
     println(TextReport.render(CheckResult("files", "no project", null, components)))
 }

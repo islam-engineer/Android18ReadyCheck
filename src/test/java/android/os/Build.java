@@ -1,1 +1,1 @@
-package android.os; public class Build { public static class VERSION { public static int SDK_INT = 0; } }
+package android.os; public class Build { public static class VERSION { public static int SDK_INT = 0; } public static class VERSION_CODES { public static final int LOLLIPOP = 21; } }

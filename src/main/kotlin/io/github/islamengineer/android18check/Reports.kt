@@ -1,13 +1,27 @@
 package io.github.islamengineer.android18check
 
 /** Everything both reports show. */
-data class CheckResult(val app: String, val variant: String, val targetSdk: Int?, val components: List<ComponentResult>) {
+data class CheckResult(
+    val app: String,
+    val variant: String,
+    val targetSdk: Int?,
+    val components: List<ComponentResult>,
+    val ignoredLibraries: List<String> = emptyList(),
+) {
     val withFindings = components.filter { it.findings.isNotEmpty() }
         .sortedWith(compareBy({ !it.isApp }, { c -> c.findings.minOf { it.level } }, { it.name }))
     val all = components.flatMap { it.findings }
     val found = all.count { it.level == Level.FOUND }
     val review = all.count { it.level == Level.REVIEW }
     val unreadable = components.sumOf { it.unreadable }
+    val ignored = components.flatMap { c -> c.ignored.map { c.name to it } }
+
+    /** What the user's ignore rules hid, or null if they hid nothing. */
+    val ignoredSummary: String? = listOfNotNull(
+        "${ignored.size} found in ignored classes".takeIf { ignored.isNotEmpty() },
+        "${ignoredLibraries.size} ${if (ignoredLibraries.size == 1) "library" else "libraries"} not checked".takeIf { ignoredLibraries.isNotEmpty() },
+    ).takeIf { it.isNotEmpty() }?.joinToString(prefix = "Ignored: ", postfix = ".")
+
     val summary = "Checked ${components.sumOf { it.classes }} classes in your app and ${components.count { !it.isApp }} libraries: " +
         "$found found, $review to review."
 }
@@ -18,6 +32,7 @@ object TextReport {
     fun render(result: CheckResult): String = buildString {
         appendLine("Android 18 Ready Check: ${result.app} (${result.variant})")
         appendLine(result.summary)
+        result.ignoredSummary?.let { appendLine(it) }
         if (result.unreadable > 0) appendLine("${result.unreadable} classes could not be read and were not checked.")
         for (component in result.withFindings) {
             appendLine()
@@ -72,6 +87,15 @@ object HtmlReport {
                 append("</ul>")
             }
             append("</section>")
+        }
+        if (result.ignoredSummary != null) {
+            append("<section><h2>Ignored</h2><ul>")
+            result.ignoredLibraries.forEach { append("<li>${it.esc()} (not checked)</li>") }
+            for ((component, finding) in result.ignored) {
+                append("<li>${finding.rule.title.esc()}: ${finding.detail.esc()} (${component.esc()})<br>")
+                append("<code>${finding.location.esc()}</code></li>")
+            }
+            append("</ul></section>")
         }
         append("</main></body></html>")
     }

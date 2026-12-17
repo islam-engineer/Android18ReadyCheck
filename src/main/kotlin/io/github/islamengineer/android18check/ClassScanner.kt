@@ -14,47 +14,71 @@ import org.objectweb.asm.tree.analysis.AnalyzerException
 import org.objectweb.asm.tree.analysis.BasicInterpreter
 import org.objectweb.asm.tree.analysis.BasicValue
 import java.io.File
-import java.io.InputStream
 import java.util.zip.ZipFile
 
 /** Reads compiled classes and reports the code that Android 18 changes. It never loads or runs them. */
 object ClassScanner {
 
-    fun scan(name: String, isApp: Boolean, files: Iterable<File>): ComponentResult {
+    /** Collects the version-check helpers in [files], so that [scan] understands calls to them from any library. */
+    fun findHelpers(files: Iterable<File>): SdkHelpers {
+        val helpers = SdkHelpers()
+        eachClass(files) { bytes ->
+            // Classes that can't be read are counted by scan.
+            runCatching { parse(bytes, ClassReader.SKIP_DEBUG) }.onSuccess(helpers::add)
+        }
+        return helpers
+    }
+
+    fun scan(
+        name: String,
+        isApp: Boolean,
+        files: Iterable<File>,
+        helpers: SdkHelpers = findHelpers(files),
+        ignoredClasses: ClassFilter = ClassFilter(emptyList()),
+    ): ComponentResult {
         val findings = mutableListOf<Finding>()
         var classes = 0
         var unreadable = 0
-        fun read(input: InputStream) {
-            val bytes = input.use { it.readBytes() }
+        eachClass(files) { bytes ->
             classes++
             // A class that ASM can't read is counted and shown in the report, not silently skipped.
-            runCatching { scanClass(bytes) }.onSuccess { findings += it }.onFailure { unreadable++ }
+            runCatching { ClassCheck(parse(bytes, 0), helpers).run() }.onSuccess { findings += it }.onFailure { unreadable++ }
         }
+        val (ignored, kept) = findings.distinct()
+            .sortedWith(compareBy({ it.rule }, { it.level }, { it.location }))
+            .partition { ignoredClasses.matches(it.className) }
+        return ComponentResult(name, isApp, kept, classes, unreadable, ignored)
+    }
+
+    private fun eachClass(files: Iterable<File>, action: (ByteArray) -> Unit) {
         for (file in files) {
             if (file.isDirectory) {
-                file.walkTopDown().filter { it.isFile && isClass(it.name) }.forEach { read(it.inputStream()) }
+                file.walkTopDown().filter { it.isFile && isClass(it.name) }.forEach { action(it.readBytes()) }
             } else if (file.isFile) {
                 ZipFile(file).use { zip ->
                     zip.entries().asSequence()
                         .filter { !it.isDirectory && isClass(it.name) && !it.name.startsWith("META-INF/") }
-                        .forEach { read(zip.getInputStream(it)) }
+                        .forEach { entry -> action(zip.getInputStream(entry).use { it.readBytes() }) }
                 }
             }
         }
-        val sorted = findings.distinct().sortedWith(compareBy({ it.rule }, { it.level }, { it.location }))
-        return ComponentResult(name, isApp, sorted, classes, unreadable)
     }
 
     private fun isClass(name: String) = name.endsWith(".class") && !name.endsWith("module-info.class")
 
-    fun scanClass(bytes: ByteArray): List<Finding> {
-        val node = ClassNode()
-        ClassReader(bytes).accept(node, ClassReader.SKIP_FRAMES)
-        return ClassCheck(node).run()
+    private fun parse(bytes: ByteArray, flags: Int) =
+        ClassNode().also { ClassReader(bytes).accept(it, flags or ClassReader.SKIP_FRAMES) }
+}
+
+/** Matches "com.example.Camera" with its nested classes, or a whole package with "com.example.*". */
+class ClassFilter(private val patterns: List<String>) {
+    fun matches(className: String) = patterns.any { pattern ->
+        if (pattern.endsWith(".*")) className.startsWith(pattern.dropLast(1))
+        else className == pattern || className.startsWith("$pattern$")
     }
 }
 
-private class ClassCheck(private val node: ClassNode) {
+private class ClassCheck(private val node: ClassNode, private val helpers: SdkHelpers) {
     private val findings = mutableListOf<Finding>()
     private val className = node.name.replace('/', '.')
     private val calls = node.methods.flatMap { m -> m.instructions.filterIsInstance<MethodInsnNode>() }
@@ -63,7 +87,7 @@ private class ClassCheck(private val node: ClassNode) {
 
     fun run(): List<Finding> {
         for (method in node.methods) {
-            reachable = reachableOnAndroid18(method)
+            reachable = reachableOnAndroid18(method, helpers)
             camera1(method)
             messageQueue(method)
             valueLock(method)
